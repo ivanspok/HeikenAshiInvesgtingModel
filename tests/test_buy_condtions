@@ -1,0 +1,250 @@
+import sys
+from pathlib import Path
+from collections import Counter
+
+# ============================================================
+# Add project root to PYTHONPATH
+# ============================================================
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from moomoo_trading import get_historical_df
+import init_parameters as init
+import functions_2 as f2
+
+# ============================================================
+# Settings
+# ============================================================
+
+stock_name_list = list(set(init.stock_name_list))
+failed_counter = Counter()
+
+# ============================================================
+# Test Function
+# ============================================================
+
+def test_buy_condition_debug(ticker):
+
+    print(f"\nTesting {ticker}")
+
+    df = get_historical_df(
+        ticker=ticker,
+        period="3mo",
+        interval="1h",
+        prepost=False
+    )
+
+    df_1m = get_historical_df(
+        ticker=ticker,
+        period="max",
+        interval="1m",
+        prepost=False
+    )
+
+    checks = {}
+
+    # ========================================================
+    # CCI + SVSI
+    # ========================================================
+
+    checks["cci30<100"] = (
+        df_1m["cci30"].iloc[-1] < 100
+    )
+
+    checks["cci30_ma10_rising"] = (
+        df_1m["cci30_ma10"].iloc[-1]
+        > df_1m["cci30_ma10"].iloc[-2]
+    )
+
+    checks["svsi28_rising"] = (
+        df_1m["svsi28"].iloc[-1]
+        > df_1m["svsi28"].iloc[-2]
+    )
+
+    checks["svsi28_prev_rising"] = (
+        df_1m["svsi28"].iloc[-2]
+        >= df_1m["svsi28"].iloc[-3]
+    )
+
+    checks["svsi28_range"] = (
+        1 < df_1m["svsi28"].iloc[-1] < 80
+    )
+
+    checks["cci_svsi_cond_1m"] = all([
+        checks["cci30<100"],
+        checks["cci30_ma10_rising"],
+        checks["svsi28_rising"],
+        checks["svsi28_prev_rising"],
+        checks["svsi28_range"],
+    ])
+
+    # ====================================
+    # YOUR OTHER CONDITIONS
+    # ====================================
+    
+    cci_svsi_cond_1m = (
+            df_1m['cci30_ma10'].iloc[-1] < 100
+            and df_1m["cci30_ma10"].iloc[-1] > df_1m["cci30_ma10"].iloc[-2]
+            and df_1m["svsi28"].iloc[-1] > df_1m["svsi28"].iloc[-2]
+            and df_1m["svsi28"].iloc[-2] >= df_1m["svsi28"].iloc[-3]
+            and (df_1m["svsi28"].iloc[-1] > 1 and df_1m["svsi28"].iloc[-1] < 80) 
+    )
+
+    delta_dd = df['MA_dd'] - df['max_dd']
+    drawdown_cond_1h = (
+            df['svsi28'].iloc[-1] > df['svsi28'].iloc[-2]
+            and df['svsi28'].iloc[-1] <= 75
+            and df['MA_dd'].iloc[-1] > df['MA_dd'].iloc[-2]
+            and df['max_dd'].iloc[-1] >= df['max_dd'].iloc[-10]
+            and delta_dd.iloc[-1] > delta_dd.iloc[-2]
+        )
+    drawdown_cond_1h = True
+    lsma300_1h, lsma300_speed_1h, lsma300_acc_1h = f2.calculate_lsma_speed_acc(df['close'], 300, 30)
+    lsma300_permit_if_velocity_zero_within_30_bars_1h = f2.permit_if_velocity_zero_within_n_bars(
+        lsma300_speed_1h.iloc[-1],
+        lsma300_acc_1h.iloc[-1],
+        30
+    )
+    drawdown_cond_1h = (
+        lsma300_1h.iloc[-1] > lsma300_1h.iloc[-2]
+        and (lsma300_speed_1h.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars_1h)
+        and lsma300_speed_1h.iloc[-1] > lsma300_speed_1h.iloc[-2]
+    )
+    
+    dddu300_ma20_signal = df_1m['dd300_ma20'] + df_1m['du300_ma20']
+    position = (dddu300_ma20_signal.iloc[-1] - df_1m['max_dd300'].iloc[-1]) / (df_1m['max_du300'].iloc[-1] - df_1m['max_dd300'].iloc[-1])
+    drawdown_cond_1m = (
+        ((position > 0.05 and position <= 0.15) or (position >= 0.5 and position <= 0.6))
+        and f2.is_rising(dddu300_ma20_signal, 10)
+    )
+    drawdown_cond_1m = True
+    
+    
+    svsi28_ma10_rising_1h = f2.is_rising(df['svsi28'], 10)
+    
+    lsma300_1m, lsma300_speed_1m, lsma300_acc_1m = f2.calculate_lsma_speed_acc(df_1m['close'], 300, 30)
+    lsma900_1m, lsma900_speed_1m, lsma900_acc_1m = f2.calculate_lsma_speed_acc(df_1m['close'], 900, 30)
+    lsma300_permit_if_velocity_zero_within_30_bars = f2.permit_if_velocity_zero_within_n_bars(
+        lsma300_speed_1m.iloc[-1],
+        lsma300_acc_1m.iloc[-1],
+        30
+    )
+    lsma900_permit_if_velocity_zero_within_30_bars = f2.permit_if_velocity_zero_within_n_bars(
+        lsma900_speed_1m.iloc[-1],
+        lsma900_acc_1m.iloc[-1],
+        30
+    )
+    lsma_cond_1m = (
+        lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
+        and (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+        and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
+        and lsma300_acc_1m.iloc[-1] > 0 
+        and lsma300_acc_1m.iloc[-1] > lsma300_acc_1m.iloc[-2]
+        and lsma900_1m.iloc[-1] > lsma900_1m.iloc[-2]
+        and (lsma900_speed_1m.iloc[-1] > 0 or lsma900_permit_if_velocity_zero_within_30_bars)
+        and lsma900_speed_1m.iloc[-1] > lsma900_speed_1m.iloc[-2]
+        and lsma300_1m.iloc[-1] > lsma900_1m.iloc[-1]
+        and lsma900_acc_1m.iloc[-1] > lsma900_acc_1m.iloc[-2]
+    )
+    lsma_cond_1m = (
+        lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
+        and (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+        and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
+    )
+    
+    hl_structure = (
+    df['low'].iloc[-1] > df['low'].iloc[-2] or
+    (df['low'].iloc[-1] > df['low'].iloc[-3] and df['low'].iloc[-2] > df['low'].iloc[-3] * 0.98)
+    )
+    cci120_ma10_grad_positive_1m = df_1m['cci120_ma10'].iloc[-1] > df_1m['cci120_ma10'].iloc[-2] \
+        and df_1m['cci120_ma10'].iloc[-2] >= df_1m['cci120_ma10'].iloc[-3]
+
+
+
+    cond_grad_MA5_1m = df_1m['MA5'].iloc[-1] > df_1m['MA5'].iloc[-2] \
+        and df_1m['MA5'].iloc[-2] >= df_1m['MA5'].iloc[-3] 
+
+    
+    conditions = {
+        "drawdown_cond_1h": drawdown_cond_1h,
+        "hl_structure": hl_structure,
+        "svsi28_ma10_rising_1h": svsi28_ma10_rising_1h,
+        "cci_svsi_cond_1m": cci_svsi_cond_1m,
+        "cond_grad_MA5_1m": cond_grad_MA5_1m,
+        "cci120_ma10_grad_positive_1m": cci120_ma10_grad_positive_1m,
+        "drawdown_cond_1m": drawdown_cond_1m,
+        "lsma_cond_1m": lsma_cond_1m,
+    }
+    
+    final = all(conditions.values())
+
+    return {
+        "FINAL": final,
+        "conditions": conditions
+}
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+if __name__ == "__main__":
+
+    failed_counter = Counter()
+
+    passed = 0
+    failed = 0
+
+    for ticker in stock_name_list:
+    # for ticker in ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'TSLA']:  # Example tickers for testing
+
+        try:
+
+            result = test_buy_condition_debug(ticker)
+
+            final = result["FINAL"]
+            conditions = result["conditions"]
+
+            if final:
+
+                passed += 1
+                print(f"{ticker}: PASS")
+
+            else:
+
+                failed += 1
+
+                false_conditions = [
+                    name
+                    for name, value in conditions.items()
+                    if not value
+                ]
+
+                for cond in false_conditions:
+                    failed_counter[cond] += 1
+
+                print(
+                    f"{ticker}: FAILED -> "
+                    + ", ".join(false_conditions)
+                )
+
+        except Exception as e:
+
+            print(f"{ticker}: ERROR -> {e}")
+
+    print("\n" + "=" * 80)
+    print("SUMMARY")
+    print("=" * 80)
+
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+
+    print("\nCONDITIONS FAIL STATISTICS\n")
+
+    for cond, count in failed_counter.most_common():
+
+        print(
+            f"{cond:<40} "
+            f"failed {count:4d} times"
+        )

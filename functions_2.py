@@ -495,16 +495,206 @@ def zigzag(df: pd.DataFrame, deviation=5, depth=5, backstep=3) -> pd.Series:
                     last_pivot_price = hi
                     last_pivot_idx = i
 
-        # Backstep cleanup
-        if pivots[i] != 0:
-            for j in range(1, backstep + 1):
-                if i - j >= 0:
-                    pivots[i - j] = 0
+        # # Backstep cleanup
+        # if pivots[i] != 0:
+        #     for j in range(1, backstep + 1):
+        #         if i - j >= 0:
+        #             pivots[i - j] = 0
 
     # Final pivot
     pivots[last_pivot_idx] = last_pivot_price
     
     return pd.Series(pivots, index=df.index)
+
+
+def zigzag__(df: pd.DataFrame,
+           deviation=5,
+           depth=5,
+           backstep=3) -> pd.Series:
+
+    high = df["high"]
+    low = df["low"]
+
+    deviation /= 100.0
+
+    n = len(df)
+
+    if n == 0:
+        return pd.Series(dtype=float, index=df.index)
+
+    trend = 0
+
+    pivots = []
+
+    last_pivot_idx = 0
+    last_pivot_price = low.iloc[0]
+
+    for i in range(1, n):
+
+        hi = high.iloc[i]
+        lo = low.iloc[i]
+
+        if abs(last_pivot_price) < 1e-10:
+            continue
+
+        #
+        # поиск первого направления
+        #
+        if trend == 0:
+
+            if (hi - last_pivot_price) / abs(last_pivot_price) >= deviation:
+
+                trend = 1
+                last_pivot_idx = i
+                last_pivot_price = hi
+
+            elif (last_pivot_price - lo) / abs(last_pivot_price) >= deviation:
+
+                trend = -1
+                last_pivot_idx = i
+                last_pivot_price = lo
+
+        #
+        # восходящий тренд
+        #
+        elif trend == 1:
+
+            if hi > last_pivot_price:
+
+                last_pivot_price = hi
+                last_pivot_idx = i
+
+            elif (last_pivot_price - lo) / abs(last_pivot_price) >= deviation:
+
+                if i - last_pivot_idx >= depth:
+
+                    pivots.append(
+                        (last_pivot_idx,
+                         last_pivot_price,
+                         "HIGH")
+                    )
+
+                    trend = -1
+                    last_pivot_idx = i
+                    last_pivot_price = lo
+
+        #
+        # нисходящий тренд
+        #
+        elif trend == -1:
+
+            if lo < last_pivot_price:
+
+                last_pivot_price = lo
+                last_pivot_idx = i
+
+            elif (hi - last_pivot_price) / abs(last_pivot_price) >= deviation:
+
+                if i - last_pivot_idx >= depth:
+
+                    pivots.append(
+                        (last_pivot_idx,
+                         last_pivot_price,
+                         "LOW")
+                    )
+
+                    trend = 1
+                    last_pivot_idx = i
+                    last_pivot_price = hi
+
+    #
+    # последний экстремум
+    #
+    if trend == 1:
+
+        pivots.append(
+            (last_pivot_idx,
+             last_pivot_price,
+             "HIGH")
+        )
+
+    elif trend == -1:
+
+        pivots.append(
+            (last_pivot_idx,
+             last_pivot_price,
+             "LOW")
+        )
+
+    #
+    # умный backstep
+    #
+    filtered = []
+
+    for idx, price, ptype in pivots:
+
+        if not filtered:
+            filtered.append([idx, price, ptype])
+            continue
+
+        prev_idx, prev_price, prev_type = filtered[-1]
+
+        #
+        # одинаковый тип рядом
+        #
+        if prev_type == ptype:
+
+            if idx - prev_idx <= backstep:
+
+                if ptype == "HIGH":
+
+                    if price > prev_price:
+                        filtered[-1] = [idx, price, ptype]
+
+                else:
+
+                    if price < prev_price:
+                        filtered[-1] = [idx, price, ptype]
+
+            else:
+
+                filtered.append([idx, price, ptype])
+
+        else:
+
+            filtered.append([idx, price, ptype])
+
+    #
+    # дополнительная защита
+    # HIGH LOW HIGH LOW
+    #
+    alternating = []
+
+    for idx, price, ptype in filtered:
+
+        if not alternating:
+            alternating.append([idx, price, ptype])
+            continue
+
+        last_idx, last_price, last_type = alternating[-1]
+
+        if last_type == ptype:
+
+            if ptype == "HIGH":
+
+                if price > last_price:
+                    alternating[-1] = [idx, price, ptype]
+
+            else:
+
+                if price < last_price:
+                    alternating[-1] = [idx, price, ptype]
+
+        else:
+
+            alternating.append([idx, price, ptype])
+
+    result = np.zeros(n)
+
+    for idx, price, _ in alternating:
+        result[idx] = price
+
+    return pd.Series(result, index=df.index)
 
 def zigzag_buy_criteria_old(zz: pd.Series, current_price: float) -> bool:
     pass

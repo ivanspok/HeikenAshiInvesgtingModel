@@ -1,0 +1,345 @@
+import sys
+from pathlib import Path
+from collections import Counter
+
+# ============================================================
+# Add project root to PYTHONPATH
+# ============================================================
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from moomoo_trading import get_historical_df
+import init_parameters as init
+import functions_2 as f2
+import functions_3 as f3
+# ============================================================
+# Settings
+# ============================================================
+
+stock_name_list = list(set(init.stock_name_list))
+failed_counter = Counter()
+
+# ============================================================
+# Test Function
+# ============================================================
+
+# Helper function to format condition
+def fmt(name, cond):
+    # ANSI color codes
+    GREEN = "\033[92m"
+    RED = "\033[91m"
+    RESET = "\033[0m"
+    color = GREEN if cond else RED
+    
+    return f"{color}{name}{RESET}"
+
+def test_buy_condition_debug(ticker):
+
+    print(f"\nTesting {ticker}")
+
+    df = get_historical_df(
+        ticker=ticker,
+        period="3mo",
+        interval="1h",
+        prepost=False
+    )
+
+    df_1m = get_historical_df(
+        ticker=ticker,
+        period="max",
+        interval="1m",
+        prepost=False
+    )
+    
+    df_15m = get_historical_df(
+        ticker=ticker,
+        period="max",
+        interval="15m",
+        prepost=False
+    )
+    
+    result = f3.calc_heikin_ashi_intervals(df_15m ,min_candles=0, min_pct=0, verbose=True)
+    
+    cci_svsi_cond_1m = (
+            df_1m['cci30_ma10'].iloc[-1] < 100
+            and df_1m["cci30_ma10"].iloc[-1] > df_1m["cci30_ma10"].iloc[-2]
+            and df_1m["svsi28"].iloc[-1] > df_1m["svsi28"].iloc[-2]
+            and df_1m["svsi28"].iloc[-2] >= df_1m["svsi28"].iloc[-3]
+            and (df_1m["svsi28"].iloc[-1] > 1 and df_1m["svsi28"].iloc[-1] < 80) 
+    )
+
+
+    lsma300_1h, lsma300_speed_1h, lsma300_acc_1h = f2.calculate_lsma_speed_acc(df['close'], 300, 30)
+    lsma300_permit_if_velocity_zero_within_30_bars_1h = f2.permit_if_velocity_zero_within_n_bars(
+        lsma300_speed_1h.iloc[-1],
+        lsma300_acc_1h.iloc[-1],
+        30
+    )  
+        
+    lsma300_1m, lsma300_speed_1m, lsma300_acc_1m = f2.calculate_lsma_speed_acc(df_1m['close'], 300, 30)
+    lsma900_1m, lsma900_speed_1m, lsma900_acc_1m = f2.calculate_lsma_speed_acc(df_1m['close'], 900, 30)
+    lsma300_permit_if_velocity_zero_within_30_bars = f2.permit_if_velocity_zero_within_n_bars(
+        lsma300_speed_1m.iloc[-1],
+        lsma300_acc_1m.iloc[-1],
+        30
+    )
+    lsma900_permit_if_velocity_zero_within_30_bars = f2.permit_if_velocity_zero_within_n_bars(
+        lsma900_speed_1m.iloc[-1],
+        lsma900_acc_1m.iloc[-1],
+        30
+    )
+    lsma_cond_1m = (
+        lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
+        and (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+        and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
+        and lsma300_acc_1m.iloc[-1] > 0 
+        and lsma300_acc_1m.iloc[-1] > lsma300_acc_1m.iloc[-2]
+        and lsma900_1m.iloc[-1] > lsma900_1m.iloc[-2]
+        and (lsma900_speed_1m.iloc[-1] > 0 or lsma900_permit_if_velocity_zero_within_30_bars)
+        and lsma900_speed_1m.iloc[-1] > lsma900_speed_1m.iloc[-2]
+        and lsma300_1m.iloc[-1] > lsma900_1m.iloc[-1]
+        and lsma900_acc_1m.iloc[-1] > lsma900_acc_1m.iloc[-2]
+    )
+    
+    lsma_cond_1m = (
+        (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+        and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
+    )
+    
+    hl_structure = (
+    df['low'].iloc[-1] > df['low'].iloc[-2] or
+    (df['low'].iloc[-1] > df['low'].iloc[-3] and df['low'].iloc[-2] > df['low'].iloc[-3] * 0.98)
+    )
+    mid_co_cond_1h = (
+        df['close'].iloc[-1] + df['open'].iloc[-1] > df['close'].iloc[-2] + df['open'].iloc[-2]
+    )
+    
+
+    cci120_ma10_grad_positive_1m = df_1m['cci120_ma10'].iloc[-1] > df_1m['cci120_ma10'].iloc[-2] \
+        and df_1m['cci120_ma10'].iloc[-2] >= df_1m['cci120_ma10'].iloc[-3]
+    cci120_cond_1m = cci120_ma10_grad_positive_1m and df_1m['cci120_ma10'].iloc[-1] < 90
+
+
+    cond_grad_MA5_1m = df_1m['MA5'].iloc[-1] > df_1m['MA5'].iloc[-2] \
+        and df_1m['MA5'].iloc[-2] >= df_1m['MA5'].iloc[-3] \
+            
+    
+    lsma_cond_1h = (
+        lsma300_1h.iloc[-1] > lsma300_1h.iloc[-2]
+        and (lsma300_speed_1h.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars_1h)
+        and lsma300_speed_1h.iloc[-1] > lsma300_speed_1h.iloc[-2]
+    )
+
+    cci30_cond_1h = (
+        df['cci30'].iloc[-1] > df['cci30_ma10'].iloc[-1]
+        and df['cci30_ma10'].iloc[-1] > - 100
+        and df['cci30'].iloc[-1] < 150
+        and df['cci30_ma10'].iloc[-1] < 100
+        and df['cci30_ma10'].iloc[-1] > df['cci30_ma10'].iloc[-2]
+        and f2.is_rising(df['cci30'], 4)
+    )
+    
+    pivots_1m = f2.zigzag(df_1m, deviation=1, depth=30, backstep=2)
+    pivots_15m_1p = f2.zigzag(df_15m, deviation=1, depth=30, backstep=2)       
+    pivots_1m_0p2 = f2.zigzag(df_1m, deviation=0.2, backstep=2, depth=2)     
+    
+    
+    zigzag_buy_permission_0p2_1m = f3.zigzag_buy_permission_0p2_1m(pivots_1m_0p2)
+    
+    pivots = pivots_1m[pivots_1m != 0]
+    if len(pivots) >=2 :
+        p1 = pivots.iloc[-1]
+        p2 = pivots.iloc[-2]
+    else:
+        p1 = p2 = df_1m['close'].iloc[-1]
+    
+    zigzag_buy_permission_1m = f3.zigzag_buy_permission_1m(pivots_1m, df_1m['close'].iloc[-1], verbose=False) 
+    pivots_1h = f2.zigzag(df, deviation=1, depth=5, backstep=2)
+    zigzag_buy_permission_1h = f3.zigzag_buy_permission_1m(pivots_1h, df_1m['close'].iloc[-1], verbose=False) 
+    
+    cci30_cond_1h = (
+        df['cci30'].iloc[-1] > df['cci30_ma10'].iloc[-1]
+        and df['cci30_ma10'].iloc[-1] > - 100
+        and df['cci30'].iloc[-1] < 150
+        and df['cci30_ma10'].iloc[-1] < 100
+        and df['cci30_ma10'].iloc[-1] > df['cci30_ma10'].iloc[-2]
+        and f2.is_rising(df['cci30'], 4)
+    )
+    
+    
+    cci30_cond_1h = (
+        df['cci30_ma10'].iloc[-1] > df['cci30_ma10'].iloc[-2]
+        and df['cci30_ma10'].iloc[-1] < 100
+    )
+    
+    cci30_cond_1m = (
+        df_1m['cci30'].iloc[-1] > df_1m['cci30_ma10'].iloc[-1]
+        and df_1m['cci30'].iloc[-1] > - 100
+        and df_1m['cci30_ma10'].iloc[-1] < 100
+        and df_1m['cci30_ma10'].iloc[-1] > df_1m['cci30_ma10'].iloc[-2]     
+        and f2.is_rising(df_1m['cci30'], 4)   
+    )
+    
+    cci30_cond_1m = (
+        df_1m['cci30'].iloc[-1] < 50
+        and f2.is_rising(df_1m['cci30'], 3)       
+        and df_1m['cci30_ma10'].iloc[-1] > df_1m['cci30_ma10'].iloc[-2]     
+    )
+    
+    # conditions = {
+    #     "lsma_cond_1h": lsma_cond_1h,
+    #     "hl_structure": hl_structure,
+    #     "cci30_cond_1h": cci30_cond_1h,
+    #     "zigzag_buy_permission_1m": zigzag_buy_permission_1m,
+    #     "cci30_cond_1m": cci30_cond_1m,
+    #     "cci120_cond_1m": cci120_cond_1m,
+    #     "cond_grad_MA5_1m": cond_grad_MA5_1m,
+    #     "lsma_cond_1m": lsma_cond_1m,
+    # }
+    
+            # "lsma_cond_1m": lsma_cond_1m
+    
+    # if last CCIMIX < - 200 permit to but when CCIMIX in -100 to 50; window 100
+    # and if p1 > p2: -100 to 0 plus positive grad
+    # -200 -> -150
+    ccimix = (df_1m['cci30'] + df_1m['cci120']) / 2
+    ccimix_cond = (
+         (ccimix.iloc[-100:] < - 150).any()
+         and ccimix.iloc[-1] > - 100 
+         and ccimix.iloc[-1] < 50
+    ) or (
+        p1 > p2
+        and ccimix.iloc[-1] > - 100
+        and ccimix.iloc[-1] < 0
+        and f2.is_rising(ccimix, 4)
+    )
+    
+    cci30_perm_cond_1h = df['cci30'].iloc[-1] >= df['cci30'].iloc[-2]
+    
+    zigzag_time_buy_permission_1m = f3.zigzag_time_buy_permission(pivots_1m, df_1m.index[-1], verbose=False)
+      
+    #   "zigzag_buy_permission_1h": zigzag_buy_permission_1h, !!!!!!!!!!!!!!!!
+            # "cci30_perm_cond_1h": cci30_perm_cond_1h,
+    # conditions = {
+
+    #     "zigzag_buy_permission_1h": zigzag_buy_permission_1h,
+    #     "hl_structure": hl_structure,
+    #     "zigzag_buy_permission_1m": zigzag_buy_permission_1m,
+    #     "zigzag_time_buy_permission_1m": zigzag_time_buy_permission_1m,
+    #     "ccimix_cond": ccimix_cond
+    # }
+    
+    conditions = {
+        "zigzag_buy_permission_0p2_1m": zigzag_buy_permission_0p2_1m
+    }
+    
+    
+    final = all(conditions.values())
+
+    return {
+        "FINAL": final,
+        "conditions": conditions
+}
+
+
+def test_get_first_hour_candle_change_function(ticker):
+
+    print(f"\nTesting {ticker}")
+
+    df = get_historical_df(
+        ticker=ticker,
+        period="3mo",
+        interval="1h",
+        prepost=False
+    )
+
+    change = f3.get_first_hour_candle_change(df)
+    print(f'Market open first hour candle change is {change:.3f} or {(change - 1) * 100:.3f}%')
+    
+def test_zigzag_buy_permission_0p2_1m(ticker):
+
+    print(f"\nTesting {ticker}")
+
+    df_1m = get_historical_df(
+        ticker=ticker,
+        period="max",
+        interval="1m",
+        prepost=False
+    )
+    # pivots_1m_0p2 = f2.zigzag(df_1m, deviation=0.2, backstep=7, depth=7)
+    pivots_1m = f2.zigzag(df_1m, deviation=1, backstep=2, depth=30)
+    a = 1
+    # zigzag_buy_permission_0p2_1m = f3.zigzag_buy_permission_0p2_1m(pivots_1m_0p2)
+    # print(f'zigzag_buy_permission_0p2_1m is {zigzag_buy_permission_0p2_1m}')
+
+
+if __name__ == "__main__":
+
+    failed_counter = Counter()
+
+    passed = 0
+    failed = 0
+
+    # for ticker in stock_name_list:
+        
+    # for ticker in ['ANET','ADM', 'MA', 'PG']:
+    # for ticker in ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'TSLA']:
+    #     test_get_first_hour_candle_change_function(ticker)
+    for ticker in ['IBM']:
+        test_zigzag_buy_permission_0p2_1m(ticker)
+    
+    
+    # for ticker in ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'TSLA']:  # Example tickers for testing
+    for ticker in []:
+        try:
+
+            result = test_buy_condition_debug(ticker)
+
+            final = result["FINAL"]
+            conditions = result["conditions"]
+            # for cond in conditions:
+            #     print(fmt(cond.__name__, cond))
+
+            if final:
+
+                passed += 1
+                print(f"{ticker}: PASS")
+
+            else:
+
+                failed += 1
+
+                false_conditions = [
+                    name
+                    for name, value in conditions.items()
+                    if not value
+                ]
+
+                for cond in false_conditions:
+                    failed_counter[cond] += 1
+
+                print(
+                    f"{ticker}: FAILED -> "
+                    + ", ".join(false_conditions)
+                )
+
+        except Exception as e:
+
+            print(f"{ticker}: ERROR -> {e}")
+
+    print("\n" + "=" * 80)
+    print("SUMMARY")
+    print("=" * 80)
+
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+
+    print("\nCONDITIONS FAIL STATISTICS\n")
+
+    for cond, count in failed_counter.most_common():
+
+        print(
+            f"{cond:<40} "
+            f"failed {count:4d} times"
+        )

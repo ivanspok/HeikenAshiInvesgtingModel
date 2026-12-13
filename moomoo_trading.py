@@ -14,6 +14,7 @@ import os, pathlib
 import numpy as np
 import pickle
 import functions_2 as f2
+import functions_3 as f3
 from tradingInterface import TradeInterface
 from tqdm import tqdm
 import time
@@ -63,7 +64,10 @@ global current_minute, current_hour, \
     pre_market_time, post_market_time, extended_market_hours, \
     market_time_and_5hours_after, market_time_10min_before_open, market_time_20min_before_open, \
     market_time_after_1000, market_time_after_1030, market_time_after_1130
-    
+
+global market_direction_dict
+market_direction_dict = {}
+
 #%% SETTINGS
 
 # Trade settings
@@ -129,7 +133,7 @@ clean_cancelled_orders = True
 read_sql_from_df = False
 # should be False for real trading:e
 test_buy_sim = False
-test_buying_condtion = False# prepost_1m = False change back to 3183 unfferoce
+test_buying_condtion = False # prepost_1m = False change back to 3183 unfferoce
 test_modififying_trailing_stop_limit_MA50_MA5 = False#!!!
 override_time_is_correct = False
 
@@ -143,7 +147,7 @@ class Default():
         self.gain_coef_MA50_MA5 = 1.12
         self.gain_coef_MA5_MA120_DS = 1.12
         self.lose_coef_before_market_open = 0.98
-        self.lose_coef_1_MA50_MA5 = 0.9975 # 0.98 -> 0.995 -> 0.9975 -> 0.9925 -> 0.9975 -> 0.996 -> 0.9975
+        self.lose_coef_1_MA50_MA5 = 0.995 # 0.98 -> 0.995 -> 0.9975 -> 0.9925 -> 0.9975 -> 0.996 -> 0.9975 -> 0.995 - > 0.9968 (17/11/2026)
         self.lose_coef_2_MA50_MA5 = 0.97
         self.lose_coef_MA5_MA120_DS = 0.98
         self.lose_coef_stopmarket_MA50_MA5 = 0.978 # !!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -264,6 +268,35 @@ def augmentate_historical_df(df):
     df['du300_ma20'], df['max_du300'] = f2.drawup_features(df, lookback_period=300, MA_period=20)
     df['du600_ma20'], df['max_du600'] = f2.drawup_features(df, lookback_period=600, MA_period=20)
     return df
+
+def resample_ohlcv(df, timeframe="15min"):
+    """
+    Resample OHLCV data.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Must have a DatetimeIndex and columns:
+        open, high, low, close, volume
+
+    timeframe : str
+        Examples: '5min', '15min', '30min', '1h', '4h', '1D'
+
+    Returns
+    -------
+    pd.DataFrame
+    """
+    return (
+        df.resample(timeframe)
+          .agg({
+              "open": "first",
+              "high": "max",
+              "low": "min",
+              "close": "last",
+              "volume": "sum"
+          })
+          .dropna()
+    )
 
 @number_function_calls
 def get_historical_df(ticker='', interval='1h', period='2y', start_date=date.today(), end_date=date.today(), prepost=False) -> pd.DataFrame:
@@ -846,6 +879,7 @@ def get_today_spike(df):
     spike_value = (current_price / open_price - 1) * 100
     return spike_value
 
+
 def get_price_at_market_close(df_1m, date=None, tz=tzinfo_ny, market_close_time="15:59"):
     """
     Return the close price from df_1m at (or immediately before) market close time for given date.
@@ -969,7 +1003,7 @@ def no_day_spike_present(df):
     
     return cond
 
-def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
+def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, df_15m, ticker, display=False):
     '''
     buy condition:  
     buy_price: to have MA5[-1] > MA5[-2]: \\
@@ -985,6 +1019,7 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     global market_value, total_market_value ,total_market_value_2m , \
         total_market_value_5m, total_market_value_30m, total_market_value_60m, \
         total_market_direction_60m, total_market_direction_10m
+    global market_direction_dict
     
     condition = False
     condition_type = 'MA50_MA5'
@@ -1147,6 +1182,7 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
             and df_1m['MA50'].iloc[-2] > df_1m['MA50'].iloc[-3]
     cond_grad_MA80_1m = df_1m['MA80'].iloc[-1] > df_1m['MA80'].iloc[-2] \
             and df_1m['MA80'].iloc[-2] >= df_1m['MA80'].iloc[-3]
+    cond_grad_MA5_15m = df_15m['MA5'].iloc[-1] > df_15m['MA5'].iloc[-2] 
     
     cond_VR_1m = df_1m['VR'].iloc[-1] < 120 \
         and df_1m['VRMA'].iloc[-1] < 120
@@ -1261,6 +1297,11 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
                                                                fib_loc_max_p1_less_p3=0.5, fib_loc_min=0.764, 
                                                                fib_low_border=0.106, break_classic_type=2)
 
+    pivots_15m_1p = f2.zigzag(df_15m, deviation=1, depth=5, backstep=2)         
+    pivots_1m_0p2 = f2.zigzag(df_1m, deviation=0.2, backstep=2, depth=7)
+    zigzag_buy_permission_0p2_1m = f3.zigzag_buy_permission_0p2_1m(pivots_1m_0p2)
+    zigzag_buy_permission_0p2_1m_v2 = f3.zigzag_buy_permission_0p2_1m_v2(pivots_1m_0p2)
+
     cond_MA_MID_more_MA5 = (df['close'].iloc[-1] + df['open'].iloc[-1]) / 2 > df['MA5'].iloc[-1]
     cond_MA5_more_MA50_1m = df_1m['MA5'].iloc[-1] > df_1m['MA50'].iloc[-1]
     cond_MA5_more_MA20_1m = df_1m['MA5'].iloc[-1] > df_1m['MA20'].iloc[-1]
@@ -1268,7 +1309,8 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     cond_MA5_more_MA10 = df['MA5'].iloc[-1] > df['MA10'].iloc[-1]
     
     current_price_more_close_1m = df_1m['close'].iloc[-1] > df_1m['close'].iloc[-2]
-    current_candle_green_1m = df_1m['close'].iloc[-1] > df_1m['open'].iloc[-1]
+    current_candle_green_1m = df_1m['close'].iloc[-1] >= df_1m['open'].iloc[-1]
+    current_heikin_ashi_green_1m = df_1m['ha_colour'].iloc[-1] == 'green'
     current_candle_green_1h = df['close'].iloc[-1] > df['open'].iloc[-1]
     previous_candle_green_1h = df['close'].iloc[-2] > df['open'].iloc[-2]
     previous_mid_1h = (df['high'].iloc[-2] + df['low'].iloc[-2]) / 2
@@ -1331,16 +1373,16 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     levels = key_levels["levels"]
     zones = key_levels["zones"]
     formatted = ", ".join(f"{lvl:.3f}" for lvl, _ in levels)
-    print(f"Key levels for {ticker} are: {formatted}")
+    # print(f"Key levels for {ticker} are: {formatted}")
     should_buy_from_levels = f2.should_buy_from_levels(levels, zones, current_price, pivots, verbose=True)
     
     #----------------------------
     vwap_slope_5m = f2.vwap_slope(df_1m, window=5)
     vwap_slope_30m = f2.vwap_slope(df_1m, window=30)
     vwap_slope_from_open = f2.vwap_slope_from_open(df_1m)
-    warning.print(f"VWAP slope 5m for {ticker} is: {vwap_slope_5m:.3f}")
-    warning.print(f"VWAP slope 30m for {ticker} is: {vwap_slope_30m:.3f}")
-    warning.print(f"VWAP slope from open for {ticker} is: {vwap_slope_from_open:.3f}")    
+    # warning.print(f"VWAP slope 5m for {ticker} is: {vwap_slope_5m:.3f}")
+    # warning.print(f"VWAP slope 30m for {ticker} is: {vwap_slope_30m:.3f}")
+    # warning.print(f"VWAP slope from open for {ticker} is: {vwap_slope_from_open:.3f}")    
     
     
     #---------------------------
@@ -1410,11 +1452,11 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     main_criteria_1h = zigzag_cone_criteria_for_main_1h
     
     # permission to buy on the rising beam 1m with zigzag 0.5% deviation; (0.5% filter, p1 > p2 or price_now > p1 * 1.0012 when p1 < p2)
-    zigzag_buy_permit_for_1m_0p5 = f2.zigzag_buy_permit_for_1m_0p5(df_1m, pivots_1m_0p5)   
+    # zigzag_buy_permit_for_1m_0p5 = f2.zigzag_buy_permit_for_1m_0p5(df_1m, pivots_1m_0p5)   
     # permission to buy on the rising beam 1m
-    zigzag_buy_permission_1m = f2.zigzag_buy_permission_1m(pivots_1m, df_1m)
+    # zigzag_buy_permission_1m = f2.zigzag_buy_permission_1m(pivots_1m, df_1m)
     # permission to buy on the rising beam 1h
-    zigzag_buy_permission_1h = f2.zigzag_buy_permission_1h(pivots_1h_1p, df)
+    # zigzag_buy_permission_1h = f2.zigzag_buy_permission_1h(pivots_1h_1p, df)
     
     vwap_more_vwap_ma10_1h = df['vwap'].iloc[-1] > df['vwap_ma10'].iloc[-1]
     
@@ -1431,7 +1473,7 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     # MNK_buy_permission_900_1m = linear_trend_900_1m['position'] == 'below' or linear_trend_900_1m['position'] == 'on'
     # linear_trend_300_1m = linear_trend_position(df_1m, depth=300, verbose=True, info='1m')
     # MNK_buy_permission_300_1m = linear_trend_300_1m['position'] == 'below' or linear_trend_300_1m['position'] == 'on'
-    linear_trend_180_1m = linear_trend_position(df_1m, depth=180, verbose=True, info='1m')
+    linear_trend_180_1m = linear_trend_position(df_1m, depth=180, verbose=False, info='1m')
     MNK_buy_permission_180_1m = linear_trend_180_1m['position'] == 'below' or linear_trend_180_1m['position'] == 'on'
     
     angle_positive_360_1h = linear_trend_360_1h['angle_deg'] > 0
@@ -1448,24 +1490,45 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     impulse_buy_filter_result = impulse_buy_filter(df_1m)
     ema_cone_adaptive_result = ema_cone_adaptive(df_1m)
     
-    cci_svsi_cond_1m = (
-        df_1m['cci30'].iloc[-1] < 0 
-        and df_1m["cci30_ma10"].iloc[-1] > df_1m["cci30_ma10"].iloc[-2]
-        and df_1m["svsi28"].iloc[-1] > df_1m["svsi28"].iloc[-2]
-        and df_1m["svsi28"].iloc[-2] >= df_1m["svsi28"].iloc[-3]
-        and (df_1m["svsi28"].iloc[-20:] < 20).any()
-        and (df_1m["svsi28"].iloc[-1] > 10 and df_1m["svsi28"].iloc[-1] < 60)
+    # df_1m['cci30'].iloc[-1] < 0 - original condition
+    # and (df_1m["svsi28"].iloc[-20:] < 20).any() - original condition
+    # and (df_1m["svsi28"].iloc[-1] > 10 and df_1m["svsi28"].iloc[-1] < 60) - original condition
+    
+    # first version:
+            # and df_1m["cci30_ma10"].iloc[-1] > df_1m["cci30_ma10"].iloc[-2]
+        #             and df_1m["svsi28"].iloc[-1] > df_1m["svsi28"].iloc[-2]
+        # and df_1m["svsi28"].iloc[-2] >= df_1m["svsi28"].iloc[-3]
+    cci30_svsi_cond_1m = (
+        df_1m['cci30_ma10'].iloc[-1] < 70
+        and df_1m['cci30'].iloc[-1] < 150
+        and f2.is_rising(df_1m['cci30'], 4)
+        and f2.is_rising(df_1m['svsi28'], 4)
+        and (df_1m["svsi28"].iloc[-1] > 1 and df_1m["svsi28"].iloc[-1] < 80) 
     )
+    
     print(f'cci30 is {df_1m["cci30"].iloc[-1]:.3f}, cci30_ma10 is {df_1m["cci30_ma10"].iloc[-1]:.3f}, svsi28 is {df_1m["svsi28"].iloc[-1]:.3f}')
 
     delta_dd = df['MA_dd'] - df['max_dd']
+    #      and delta_dd.iloc[-1] > np.abs(df['max_dd'].iloc[-1]) * 0.15 - original condition
+    
     drawdown_cond_1h = (
         df['svsi28'].iloc[-1] > df['svsi28'].iloc[-2]
         and df['svsi28'].iloc[-1] <= 75
         and df['MA_dd'].iloc[-1] > df['MA_dd'].iloc[-2]
         and df['max_dd'].iloc[-1] >= df['max_dd'].iloc[-10]
         and delta_dd.iloc[-1] > delta_dd.iloc[-2]
-        and delta_dd.iloc[-1] > np.abs(df['max_dd'].iloc[-1]) * 0.15
+    )
+
+    lsma300_1h, lsma300_speed_1h, lsma300_acc_1h = f2.calculate_lsma_speed_acc(df['close'], 300, 30)
+    lsma300_permit_if_velocity_zero_within_30_bars_1h = f2.permit_if_velocity_zero_within_n_bars(
+        lsma300_speed_1h.iloc[-1],
+        lsma300_acc_1h.iloc[-1],
+        30
+    )
+    lsma_cond_1h = (
+        lsma300_1h.iloc[-1] > lsma300_1h.iloc[-2]
+        and (lsma300_speed_1h.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars_1h)
+        and lsma300_speed_1h.iloc[-1] > lsma300_speed_1h.iloc[-2]
     )
     
 
@@ -1520,26 +1583,129 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
         lsma900_acc_1m.iloc[-1],
         30
     )
+    # lsma_cond_1m = (
+    #     lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
+    #     and (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+    #     and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
+    #     and lsma300_acc_1m.iloc[-1] > 0 
+    #     and lsma300_acc_1m.iloc[-1] > lsma300_acc_1m.iloc[-2]
+    #     and lsma900_1m.iloc[-1] > lsma900_1m.iloc[-2]
+    #     and (lsma900_speed_1m.iloc[-1] > 0 or lsma900_permit_if_velocity_zero_within_30_bars)
+    #     and lsma900_speed_1m.iloc[-1] > lsma900_speed_1m.iloc[-2]
+    #     and lsma300_1m.iloc[-1] > lsma900_1m.iloc[-1]
+    #     and lsma900_acc_1m.iloc[-1] > lsma900_acc_1m.iloc[-2]
+    # )
+    # lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
     lsma_cond_1m = (
-        lsma300_1m.iloc[-1] > lsma300_1m.iloc[-2]
-        and (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
+        (lsma300_speed_1m.iloc[-1] > 0 or lsma300_permit_if_velocity_zero_within_30_bars)
         and lsma300_speed_1m.iloc[-1] > lsma300_speed_1m.iloc[-2]
-        and lsma300_acc_1m.iloc[-1] > 0 
-        and lsma300_acc_1m.iloc[-1] > lsma300_acc_1m.iloc[-2]
-        and lsma900_1m.iloc[-1] > lsma900_1m.iloc[-2]
-        and (lsma900_speed_1m.iloc[-1] > 0 or lsma900_permit_if_velocity_zero_within_30_bars)
-        and lsma900_speed_1m.iloc[-1] > lsma900_speed_1m.iloc[-2]
-        and lsma300_1m.iloc[-1] > lsma900_1m.iloc[-1]
-        and lsma900_acc_1m.iloc[-1] > lsma900_acc_1m.iloc[-2]
+        and lsma300_speed_1m.iloc[-2] >= lsma300_speed_1m.iloc[-3]
     )
+    # maabe use lmsa cond 1m for window 50?
     
     hl_structure = (
     df['low'].iloc[-1] > df['low'].iloc[-2] or
     (df['low'].iloc[-1] > df['low'].iloc[-3] and df['low'].iloc[-2] > df['low'].iloc[-3] * 0.98)
     )
+    
     cci120_ma10_grad_positive_1m = df_1m['cci120_ma10'].iloc[-1] > df_1m['cci120_ma10'].iloc[-2] \
         and df_1m['cci120_ma10'].iloc[-2] >= df_1m['cci120_ma10'].iloc[-3]
+    cci120_cond_1m = cci120_ma10_grad_positive_1m and df_1m['cci120_ma10'].iloc[-1] < 90
 
+    
+    # cci30_cond_1m = (
+    #     df_1m['cci30'].iloc[-1] > df_1m['cci30_ma10'].iloc[-1]
+    #     and df_1m['cci30'].iloc[-1] > - 100
+    #     and df_1m['cci30_ma10'].iloc[-1] < 100
+    #     and df_1m['cci30_ma10'].iloc[-1] > df_1m['cci30_ma10'].iloc[-2]     
+    #     and f2.is_rising(df_1m['cci30'], 4)   
+    # )
+    
+    cci30_cond_1m = (
+        df_1m['cci30'].iloc[-1] < 50
+        and f2.is_rising(df_1m['cci30'], 3)       
+        and df_1m['cci30_ma10'].iloc[-1] > df_1m['cci30_ma10'].iloc[-2]     
+    )
+    
+    cci30_cond_1h = (
+        df['cci30'].iloc[-1] > df['cci30_ma10'].iloc[-1]
+        and df['cci30_ma10'].iloc[-1] > - 100
+        and df['cci30'].iloc[-1] < 150
+        and df['cci30_ma10'].iloc[-1] < 100
+        and df['cci30_ma10'].iloc[-1] > df['cci30_ma10'].iloc[-2]
+        and f2.is_rising(df['cci30'], 4)
+    )
+    
+    pivots_1h = f2.zigzag(df, deviation=2, depth=5, backstep=2)
+    zigzag_buy_permission_1h = f3.zigzag_buy_permission_1m(
+        pivots_1h, df_1m['close'].iloc[-1],
+        up_swing_p2morep4_coef = 0.618,
+        up_swing_p2lessp4_coef = 0.382,
+        down_swing_p2morep4_coef = 0.236,
+        down_swing_p2less4_coef = 0.618,                                                
+        verbose=False
+    ) 
+    
+    zigzag_buy_permission_15m = f3.zigzag_buy_permission_1m(
+        pivots_15m_1p, df_1m['close'].iloc[-1],
+        up_swing_p2morep4_coef = 0.5,
+        up_swing_p2lessp4_coef = 0.309,
+        down_swing_p2morep4_coef = 0.236,
+        down_swing_p2less4_coef = 0.618, 
+        verbose=False) 
+    
+    zigzag_buy_permission_1m = f3.zigzag_buy_permission_1m(
+        pivots_1m, df_1m['close'].iloc[-1],
+        up_swing_p2morep4_coef = 0.236,
+        up_swing_p2lessp4_coef = 0.236,
+        down_swing_p2morep4_coef = 0.236,  # 12/11/26 0.382 -> 0.236
+        down_swing_p2less4_coef = 0.236, # 12/11/26 0.382 -> 0.236 
+        expected_high_retracement_limitation  = True,
+        verbose=False) 
+    
+    
+    zigzag_time_buy_permission_1m = f3.zigzag_time_buy_permission(pivots_1m, df_1m.index[-1], verbose=False)
+    
+    pivots = pivots_1m[pivots_1m != 0]
+    if len(pivots) >=2 :
+        p1 = pivots.iloc[-1]
+        p2 = pivots.iloc[-2]
+    else:
+        p1 = p2 = df_1m['close'].iloc[-1]
+    ccimix_1m = (df_1m['cci30'] + df_1m['cci120']) / 2
+    ccimix_cond_1m = (
+         (ccimix_1m.iloc[-100:] < - 150).any()
+         and ccimix_1m.iloc[-1] > - 100
+         and ccimix_1m.iloc[-1] < 50
+    ) or (
+        p1 > p2
+        and ccimix_1m.iloc[-1] > - 100
+        and ccimix_1m.iloc[-1] < 0
+        and f2.is_rising(ccimix_1m, 4)
+    )
+    ccimix_cond_1m = ccimix_1m.iloc[-1] <  100 and f2.is_rising(ccimix_1m, 4)
+
+    cci30_perm_cond_1h = df['cci30'].iloc[-1] >= df['cci30'].iloc[-2]
+    ha_cond_1h = df['ha_colour'].iloc[-1] == 'green'
+    ha_cond_15m = df_15m['ha_colour'].iloc[-1] == 'green' and df_15m['ha_colour'].iloc[-2] == 'green'
+    
+    
+    result = f3.calc_heikin_ashi_intervals(df_1m ,min_candles=0, min_pct=0, verbose=False)
+    heikin_ashi_intervals_cond_1m = (
+        result['ha_colour'].iloc[-1] == 'green' 
+        and result['candle_count'].iloc[-1] > result['candle_count'].iloc[-2]
+        and result['candle_count'].iloc[-1] > 2
+    )
+    
+            # common_sell_permit_ha_15m = (
+            #     (result['ha_colour'].iloc[-2] == 'green' and (result['candle_count'].iloc[-2] > 6 or result2['candle_count'].iloc[-2] > 9))
+            #     or (result['ha_colour'].iloc[-1] == 'red' and (result['candle_count'].iloc[-1] > result['candle_count'].iloc[-2]))
+    
+    first_hour_candle_buy_permisson = f3.first_hour_candle_buy_permisson(df)
+    market_direction_permission = f3.market_direction_permission(market_direction_dict)
+    if not market_direction_permission:
+        alarm.print(f'Market direction permission is {market_direction_permission}; Market probably falling. No buying!')
+    
     # near_MA80_1h_max120 is alwayas False atm because of the condition on MA80 gradient, which is added to avoid buying near the local maximum of MA80, which is a strong resistance level. This condition is added based on the observation that the price often reverses when it approaches the local maximum of MA80. However, this condition may be too strict and may exclude some good buying opportunities. Therefore, it is set to False for now, but it can be adjusted in the future based on further analysis and testing.
     if  angle_positive_360_1h \
         and vwap_more_ma10_1h \
@@ -1572,24 +1738,65 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     if buy_in_low_VWAP_zone_criteria:
         condition = True
     
-    # if (hourly_filter_result
+    # if (zigzag_buy_permission_1h
     #     and hl_structure
-    #     and zigzag_cone_criteria_1m
-    #     and ema_cone_adaptive_result
-    #     and macd_filter_120_result_1m
-    #     and cond_grad_MA5_1m):
+    #     and zigzag_buy_permission_1m
+    #     and cci30_cond_1m
+    #     and cci120_cond_1m
+    #     and cond_grad_MA5_1m
+    #     and lsma_cond_1m
+    #     and current_candle_green_1m):
     #     condition = True
     
-    if (drawdown_cond_1h
-        and hl_structure
-        and svsi28_ma10_rising_1h
-        and df['svsi28'].iloc[-1] <= 70
-        and cci_svsi_cond_1m
+    # removed for testing:
+    # zigzag_buy_permission_1h
+    # 
+    
+            # and ccimix_cond
+                    # and ha_cond_1h
+    
+    
+    #  hl_structure removed from 10/11/2026
+    # and ccimix_cond_1m removed from 12/11/2026
+        #         and ccimix_cond_1m removed from 14/11/2026
+            #   and zigzag_buy_permission_1m !!! important condition, removed for testing on 2/12/2026 because of possible delay effect
+    first_condition = False
+    if (
+         zigzag_buy_permission_1h
+        and current_candle_green_1h
+        and ha_cond_1h
+        and first_hour_candle_buy_permisson
+        and zigzag_buy_permission_15m
+        and ha_cond_15m 
+        and cond_grad_MA5_15m
+        and zigzag_buy_permission_1m
+        and zigzag_buy_permission_0p2_1m
         and cond_grad_MA5_1m
-        and cci120_ma10_grad_positive_1m
-        and drawdown_cond_1m
-        and lsma_cond_1m):
+        and current_candle_green_1m
+        and current_heikin_ashi_green_1m
+        and heikin_ashi_intervals_cond_1m
+        and market_direction_permission
+        and cci120_cond_1m
+    ):
         condition = True
+        first_condition = True
+        
+    second_condition = False
+    if (
+        zigzag_buy_permission_1h
+        and current_candle_green_1h
+        and first_hour_candle_buy_permisson
+        and zigzag_buy_permission_15m
+        and df_15m['ha_colour'].iloc[-1] == 'green' 
+        and zigzag_buy_permission_1m
+        and zigzag_buy_permission_0p2_1m_v2
+        and current_candle_green_1m
+        and current_heikin_ashi_green_1m
+        and market_direction_permission
+        and cci120_cond_1m
+    ):
+        condition = True
+        second_condition = True
         
     # and abs(df['MACD_hist_120'].iloc[-1]) > 0.002 \ changed with cond_DEA_more_MACD_120 on 18/11/2025
     #   and cond_MA5_MA50Speed5 \ removed from 29/10/2025
@@ -1633,9 +1840,21 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     # if (not MNK_buy_permission_1h 
     #     or df['vwap'].iloc[-2] < df['vwap'].iloc[-3]):
     # if not angle_positive_360_1h or not vwap_more_ma10_1h:
-    if not drawdown_cond_1h:
+    # if not hl_structure or not cci30_perm_cond_1h:
+    if not zigzag_buy_permission_1h:
         is_exlude = True  
         exclude_duration_dist[ticker] = 60 * 60 + 20 * 60 * np.random.random() # exclude for 60 + 20random minutes
+        market_direction_dict['ticker'] = 0
+    else:
+        today_spike = get_today_spike(df)       
+        if abs(today_spike) < 0.5:
+            value = 0
+        elif today_spike >= 0.5:
+            value = 1
+        else:
+            value = -1
+        
+        market_direction_dict['ticker'] = value
     
     # with only this condutions the list is reduced from 254 to 160
     # if not cond_grad_MACD_120:
@@ -1674,15 +1893,34 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
     
     if display:
         # print(fmt('Can buy', buy_signal_info['can_buy']))
-        print(fmt('Hourly filter 1h', hourly_filter_result))
-        print(fmt('hl_structure', hl_structure))
-        print(fmt('cci_svsi_cond_1m', cci_svsi_cond_1m))
+        # print(fmt('Hourly filter 1h', hourly_filter_result))
+        print(fmt('zigzag_buy_permission_1h', zigzag_buy_permission_1h))
+        # print(fmt('lsma_cond_1h', lsma_cond_1h))
+        # print(fmt('cci30_cond_1h', cci30_cond_1h))
+        # print(fmt('hl_structure', hl_structure))
+        print(fmt('current_candle_green_1h', current_candle_green_1h))
+        print(fmt('ha_cond_1h', ha_cond_1h))
+        print(fmt('first_hour_candle_buy_permisson', first_hour_candle_buy_permisson))
+        print(fmt('zigzag_buy_permission_15m', zigzag_buy_permission_15m))
+        print(fmt('ha_cond_15m ', ha_cond_15m))
+        print(fmt('cond_grad_MA5_15m', cond_grad_MA5_15m))
+        # print(fmt('cci30_perm_cond_1h', cci30_perm_cond_1h))
+        print(fmt('zigzag_buy_permission_1m', zigzag_buy_permission_1m))
+        # print(fmt('zigzag_time_buy_permission_1m', zigzag_time_buy_permission_1m))
+        print(fmt('zigzag_buy_permission_0p2_1m', zigzag_buy_permission_0p2_1m))
+        # print(fmt('cci30_svsi_cond_1m', cci30_svsi_cond_1m))
         # print(fmt('zigzag_cone_criteria_1m', zigzag_cone_criteria_1m))
         # print(fmt('ema_cone_adaptive_result', ema_cone_adaptive_result))
         # print(fmt('MACD filter 120 1m', macd_filter_120_result_1m))
         print(fmt('cond_grad_MA5_1m', cond_grad_MA5_1m))
-        print(fmt('cci120_ma10_grad_positive_1m', cci120_ma10_grad_positive_1m))
-        print(fmt('drawdown_cond_1m', drawdown_cond_1m))
+        # print(fmt('cci30_cond_1m', cci30_cond_1m))
+        # print(fmt('cci120_cond_1m', cci120_cond_1m))
+        # print(fmt('ccimix_cond_1m', ccimix_cond_1m))
+        # print(fmt('drawdown_cond_1m', drawdown_cond_1m))
+        # print(fmt('lsma_cond_1m', lsma_cond_1m))
+        print(fmt('current_candle_green_1m', current_candle_green_1m))
+        print(fmt('heikin_ashi_intervals_cond_1m', heikin_ashi_intervals_cond_1m))
+        print(fmt('market_direction_permission', market_direction_permission))
         # print(fmt('VWAP momentum filter 1h', vwap_momentum_filter_result))
         # print(fmt('buy_signal_impulse_cross 1m', buy_signal_impulse_cross_result_1m['can_buy']))
         # print(fmt('MA20 momentum filter 1m', ma20_momentum_filter_result_1m))
@@ -1767,6 +2005,8 @@ def stock_buy_condition_MA50_MA5(df, df_pred, df_1m, ticker, display=False):
         warning.print(fmt('bullish_pattern_criteria', bullish_pattern_criteria))
 
     conditions_info = log_traiding_parameters(
+        first_condition=first_condition,
+        second_condition=second_condition,
         cond_MA5_MA5Speed5=cond_MA5_MA50Speed5,
         cond_grad_MACD_120=cond_grad_MACD_120,
         cond_max_MACD_hist_window100=cond_max_MACD_hist_window100,
@@ -3356,6 +3596,7 @@ def modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
     ticker,
     current_price,
     stock_df,
+    stock_df_15m,
     stock_df_1m,
     display: bool = True,
 ) -> Tuple[pd.DataFrame, dict]:
@@ -3468,9 +3709,9 @@ def modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
         # 6. Разрешающий фильтр MA-кросса
         # -----------------------------
         allow_ma_cross = (
-            (touched_1sigma_60m  and sigma_pct > 0.014) or  # ~1.4%
-            (touched_1p5sigma_60m and sigma_pct > 0.008) or # ~0.8%
-            (touched_2sigma_60m  and sigma_pct > 0.004)     # ~0.4%
+            (touched_1sigma_60m  and sigma_pct > 0.0028) or  # ~1.4% -> - 0.28%
+            (touched_1p5sigma_60m and sigma_pct > 0.0024) or # ~0.8% -> - 0.28
+            (touched_2sigma_60m  and sigma_pct > 0.002)     # ~0.4% ->  -> 0.2
         )
 
         bear_structure = (
@@ -3483,14 +3724,47 @@ def modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
         min10_1m = stock_df_1m['low'].iloc[-10:].min()
         quike_spike_value = max10_1m / min10_1m
         # проверка что мы не упали слишком низко и надо смотерть другие условия
-        quike_spike = (quike_spike_value > 1.0075) and current_price > min10_1m + (max10_1m - min10_1m) * 0.54 # 1.005 -> 1.009 -> 
-        quike_spike_cond = quike_spike and ((stock_df_1m['ha_colour'].iloc[-5:] == 'red').any() or bear_structure)
+        quike_spike = (quike_spike_value > 1.0125) and current_price > min10_1m + (max10_1m - min10_1m) * 0.54 # 1.005 -> 1.009 -> 1.0075 -> 1.0125
+        quike_spike_cond = (
+            quike_spike 
+            and (stock_df_1m['ha_colour'].iloc[-1] == 'red' or bear_structure)
+        )
 
+        # -----------------------------
+        # Common sell permit
+        # -----------------------------
+        negative_grad_ma5_1m = stock_df_1m["MA5"].iloc[-1] < stock_df_1m["MA5"].iloc[-2]
+        common_sell_permit = (
+            stock_df_1m['ha_colour'].iloc[-1] == 'red'
+            and negative_grad_ma5_1m
+        )
+        
+        # try:
+        #     result = f3.calc_heikin_ashi_intervals(stock_df_15m ,min_candles=0, min_pct=0, verbose=False)
+        #     result2 = f3.calc_heikin_ashi_intervals(stock_df_15m ,min_candles=1, min_pct=0.2, verbose=False)
+            
+        #     common_sell_permit_ha_15m = (
+        #         (result['ha_colour'].iloc[-2] == 'green' and (result['candle_count'].iloc[-2] > 6 or result2['candle_count'].iloc[-2] > 9))
+        #         or (result['ha_colour'].iloc[-1] == 'red' and (result['candle_count'].iloc[-1] > result['candle_count'].iloc[-2]))
+        #     )
+        # except:
+        #     common_sell_permit_ha_15m = True
+        common_sell_permit_ha_15m =True
+        
+        pivots_1m = f2.zigzag(stock_df_1m, deviation=1, depth=30, backstep=2)
+        zigzag_sell_permisson_1m = f3.zigzag_sell_permission_1m(pivots_1m, current_price)    
+                                      
+        pivots_1m_0p2 = f2.zigzag(stock_df_1m, deviation=0.2, backstep=2, depth=7)
+        zigzag_sell_permission_0p2_1m = f3.zigzag_sell_permission_0p2_1m(pivots_1m_0p2, current_price)       
+        
+    
+        common_sell_zigzag_permit =  zigzag_sell_permisson_1m or zigzag_sell_permission_0p2_1m
+        
         # -----------------------------
         # CCI SELL-условие
         # -----------------------------
         cci_sell = (
-            stock_df_1m["cci120_ma10"].iloc[-1] > 200
+            (stock_df_1m["cci120_ma10"].iloc[-15:] > 200).any()
         )
         
         #----------------
@@ -3500,29 +3774,50 @@ def modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
         dddu300_ma20_sell = not f2.is_rising(dddu300_ma20_signal, 10)
         
         
+        #----------------
+        # ha 1m sell  and zigzag 0.2% 1m stock_df_1m
+        #---------------------\
+
+        # result = f3.calc_heikin_ashi_intervals(stock_df_1m ,min_candles=0, min_pct=0, verbose=False)
+        #----------------
+        # first_hour_candle_sell_condition
+        #---------------------
+        first_hour_candle_sell_condition = f3.first_hour_candle_sell_condition(stock_df, up_sell_limit=1.025, down_sell_limit=0.98)
         # -----------------------------
         # Активация SELL-условий
         # -----------------------------
-        if macd_sell or (ma5_cross_ma10 and allow_ma_cross):
+        if ((macd_sell or (ma5_cross_ma10 and allow_ma_cross))
+            and common_sell_permit
+            and common_sell_zigzag_permit):
             sell_conditions_active = True
             suggested_trailing = 0.25
         
-        if dddu300_ma20_sell:
+        if (dddu300_ma20_sell 
+            and common_sell_permit
+            and common_sell_zigzag_permit):
             sell_conditions_active = True
             suggested_trailing = 0.24
         
-        if cci_sell:
+        if (cci_sell 
+            and common_sell_permit
+            and common_sell_zigzag_permit):
             sell_conditions_active = True
             suggested_trailing = 0.21
         
-        if quike_spike_cond:
+        if (quike_spike_cond
+            and common_sell_permit
+            and common_sell_zigzag_permit):
             sell_conditions_active = True
-            suggested_trailing = 0.19  
+            suggested_trailing = 0.19
         
         # this mean unrevertable condition worked and we don't want to change trailing ratio to higher value
         if trailing_ratio > 0.2 and trailing_ratio < 0.22:
             sell_conditions_active = True
             suggested_trailing = trailing_ratio
+
+        if first_hour_candle_sell_condition:
+            sell_conditions_active = True
+            suggested_trailing = 0.02
 
         if display:
             print("=" * 70 + "\n")
@@ -3548,11 +3843,21 @@ def modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
         # 8. Применение trailing_ratio
         # -----------------------------
         new_trailing = trailing_ratio
+        
+        common_reset_condition = (
+            stock_df_15m['ha_colour'].iloc[-1] == 'green'
+            and stock_df_15m['ha_colour'].iloc[-2] == 'green'
+            and stock_df_1m['ha_colour'].iloc[-1] == 'green'
+            and stock_df_1m['ha_colour'].iloc[-2] == 'green'
+            and stock_df_1m['ha_colour'].iloc[-3] == 'green'
+            and stock_df_1m['ha_colour'].iloc[-4] == 'green'
+            and stock_df_1m["MA5"].iloc[-1] > stock_df_1m["MA5"].iloc[-2]
+        )
 
         if sell_conditions_active:
             if trailing_ratio - suggested_trailing >= MIN_CHANGE:
                 new_trailing = suggested_trailing
-        else:
+        elif common_reset_condition: 
             new_trailing = base
 
         # -----------------------------
@@ -3843,6 +4148,7 @@ def check_sell_orders_for_all_bougth_stocks(df):
             if ticker in bought_stocks_list:
                 order = bought_stocks.loc[bought_stocks['ticker'] == ticker].sort_values('buy_time').iloc[-1]
                 stock_df_1m = get_historical_df(ticker=ticker, period='max', interval='1m', prepost=prepost_1m)
+                stock_df_15m = get_historical_df(ticker = ticker, period='max', interval='15m', prepost=False)
                 stock_df = get_historical_df(ticker=ticker, period=period, interval=interval, prepost=prepost_1h)
                 if not stock_df_1m.empty:
                     current_price = stock_df_1m['close'].iloc[-1]
@@ -3851,6 +4157,11 @@ def check_sell_orders_for_all_bougth_stocks(df):
                     current_price = 0
                     current_gain = 0
 
+                # stock_df_15m = stock_df_1m
+                if stock_df_15m.empty:
+                    time.sleep(5)
+                    stock_df_15m = get_historical_df(ticker = ticker, period='max', interval='15m', prepost=False)
+                
                 if not order['buy_condition_type'] in [
                     '1230', 'before_market_open_1', 'before_market_open_2',
                     'before_market_open_3', 'MA50_MA5', 'MA5_MA120_DS'
@@ -3891,7 +4202,12 @@ def check_sell_orders_for_all_bougth_stocks(df):
                     if order['buy_condition_type'] in ['MA50_MA5', 'before_market_open_1'] \
                         and (market_time \
                              or test_modififying_trailing_stop_limit_MA50_MA5):
-                        df, order = modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(df, order, ticker, current_price, stock_df, stock_df_1m)
+                        df, order = modify_trailing_stop_limit_MA50_MA5_and_bmo1_order(
+                            df,
+                            order,
+                            ticker,
+                            current_price,
+                            stock_df, stock_df_15m, stock_df_1m)
                         # df, order = modify_stop_limit_order(df, order, current_price)
             else:
                 if not ticker in frozen_stocks_list:
@@ -4938,7 +5254,7 @@ def test_linear_trend_position(ticker='AAPL', depth=360):
     # --- Calculate linear trend position ---
     if len(df) >= depth:
         print(f"Calculating linear trend position for the last {depth} bars...")
-        trend_info = linear_trend_position(df, depth=depth, verbose=True)
+        trend_info = linear_trend_position(df, depth=depth, verbose=False)
 
     print("\n=== Testing has been finished ===\n")
 
@@ -5734,6 +6050,19 @@ if __name__ == '__main__':
     #     lsma, speed = f2.calculate_lsma_and_speed(df_1m['close'], 300, 30)
     #     print(f'Ticker is {ticker}, lsma is {lsma.iloc[-1]}, speed is {speed.iloc[-1]}')
    
+   
+    # for ticker in stock_name_list:
+    #     df_1m = get_historical_df(
+    #     ticker=ticker,e
+    #     period='max',
+    #     interval='1m',
+    #     prepost=False
+    # )
+    #     print(f'Ticker is {ticker}')
+    #     pivots_1m = f2.zigzag(df_1m, deviation=1, depth=30, backstep=2)
+    #     zigzag_buy_permission_1m = f3.zigzag_buy_permission_1m(pivots_1m, df_1m['close'].iloc[-1], verbose=True)      
+    #     print(fmt('zigzag_buy_permission_1m', zigzag_buy_permission_1m))
+        
     # Interface initialization
     alarm.print('YOU ARE RUNNING REAL TRADE ACCOUNT')
     ma = Moomoo_API(ip, port, trd_env=TRD_ENV, acc_id = ACC_ID)
@@ -6085,6 +6414,23 @@ if __name__ == '__main__':
                     stock_df_pred = get_prediction_df(stock_df, prediction=1.005)
                     try:
                         stock_df_1m = get_historical_df(ticker = ticker, period='max', interval='1m', prepost=prepost_1m)
+                        time.sleep(0.1)
+                        stock_df_15m = get_historical_df(ticker = ticker, period='max', interval='15m', prepost=False)
+                        if stock_df_15m.shape[0] > 0:
+                            warning.print("15m` data got successfuly")
+                        else:
+                            alarm.print("15m`first data attempt failed")
+                            time.sleep(3)
+                            stock_df_15m = get_historical_df(ticker = ticker, period='max', interval='15m', prepost=False)
+                            if stock_df_15m.shape[0] > 0: 
+                                warning.print("15m` data got successfuly")
+                            else:
+                                stock_df_15m = stock_df_1m
+                            
+                        # stock_df_1m_raw = stock_df_1m[["open", 'close', 'high', 'low', 'volume']]
+                        # stock_df_15m = resample_ohlcv(stock_df_1m, timeframe="15min")   
+                        # stock_df_15m = augmentate_historical_df(stock_df_15m)
+                        
                         if stock_df_1m.shape[0] > 0:
                             warning.print('Minute data got successfully')
                             current_price = stock_df_1m['close'].iloc[-1]
@@ -6137,7 +6483,7 @@ if __name__ == '__main__':
                                 or test_buy_sim \
                                 or test_buying_condtion:
                                 buy_condition_MA50_MA5, conditions_info = stock_buy_condition_MA50_MA5(
-                                stock_df, stock_df_pred, stock_df_1m, ticker, display=True)
+                                stock_df, stock_df_pred, stock_df_1m, stock_df_15m, ticker, display=True)
                                 if market_time_and_30min_before and not market_time:
                                    buy_condition_MA50_MA5 = False             
                             else: 
